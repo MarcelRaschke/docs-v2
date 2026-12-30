@@ -30,7 +30,10 @@ Automatically discover devices and their variables by browsing the OPC UA addres
 
 ## Configuration
 
-Plugin parameters may be specified as key-value pairs in the `--trigger-arguments` flag (CLI) or in the `trigger_arguments` field (API) when creating a trigger. This plugin supports TOML configuration files for complex setups, which can be specified using the `config_file_path` parameter.
+When you create a trigger with the CLI, pass plugin settings as comma-separated `key=value` pairs to `--trigger-arguments`.
+The CLI splits the list at every comma, so a value can't contain one.
+For the HTTP API, use the `trigger_arguments` field.
+This plugin supports TOML configuration files for complex setups, which can be specified using the `config_file_path` parameter.
 
 ### Plugin metadata
 
@@ -133,7 +136,14 @@ quality_filter = ["good", "uncertain"]
 | `certificate`     | string | none             | `[opcua.security]`  | Path to client certificate (DER format). Required when `security_policy` is set.                                   |
 | `private_key`     | string | none             | `[opcua.security]`  | Path to client private key (PEM format). Required when `security_policy` is set.                                   |
 
-**Note:** When `security_policy` is set, both `certificate` and `private_key` are required. The OPC UA server must trust the client certificate.
+If you set `security_policy`, provide both `certificate` and `private_key`.
+The OPC UA server must trust the client certificate.
+
+These paths refer to files on the server running InfluxDB, not the computer running the CLI.
+For a container deployment, make the files available inside the container.
+Passing a path as a trigger argument doesn't upload the file.
+In an {{% product-name %}} Enterprise cluster, make the files available on every process node.
+The `certificate` and `private_key` paths, including the plugin directory for relative paths, can't contain commas.
 
 ### Advanced parameters
 
@@ -150,7 +160,7 @@ quality_filter = ["good", "uncertain"]
 The plugin supports two ways to attach tags to every written data point:
 
 - **Static tags** (`default_tags`): Fixed key-value pairs defined at configuration time. Do not change between trigger calls.
-- **Dynamic tags** (`tag_nodes`): Values read from OPC UA nodes on each trigger execution, then converted to strings and used as tag values. Useful for identifiers stored on the device itself — serial number, model name, firmware version, or any other variable property.
+- **Dynamic tags** (`tag_nodes`): Values read from OPC UA nodes on each trigger execution, then converted to strings and used as tag values. A node whose value is an empty string adds no tag. Useful for identifiers stored on the device itself — serial number, model name, firmware version, or any other variable property.
 
 Dynamic tags are merged with static tags before writing. If a key appears in both, the dynamic value takes precedence.
 
@@ -178,7 +188,7 @@ serial = "ns=2;s=SerialNumber"
 ```
 ### Browse tags
 
-In browse mode, some discovered variables may represent identifiers (room name, zone, asset ID) rather than measurements. Use `browse_tags` to store them as InfluxDB tags instead of fields.
+In browse mode, some discovered variables may represent identifiers (room name, zone, asset ID) rather than measurements. Use `browse_tags` to store them as InfluxDB tags instead of fields. A variable whose value is an empty string adds no tag.
 
 **CLI format:**
 
@@ -291,9 +301,10 @@ flat_sensors,building=BuildingB,zone=Zone1 Temperature=20.1,Humidity=50.2 <times
 All file paths in the plugin (configuration file, certificates) follow the same resolution logic:
 
 - **Absolute paths** (for example, `/etc/opcua/client.der`) are used as-is
-- **Relative paths** (for example, `certs/client.der`) are resolved from `PLUGIN_DIR` environment variable
+- **Relative paths** (for example, `certs/client.der`) are resolved against the plugin directory, taken from `PLUGIN_DIR`, then `INFLUXDB3_PLUGIN_DIR`, then the parent of `VIRTUAL_ENV`
 
-If a relative path is specified and `PLUGIN_DIR` is not set, the plugin will return an error.
+If `PLUGIN_DIR` is set, the plugin uses it without checking the other directories.
+If `PLUGIN_DIR` isn't set and the file isn't found in `INFLUXDB3_PLUGIN_DIR` or the parent of `VIRTUAL_ENV`, the plugin returns an error.
 
 ### Example TOML configuration
 
@@ -508,14 +519,11 @@ The plugin automatically creates the target measurement table on first write. No
 Recommended for production use:
 
 ```bash
-# 1. Set PLUGIN_DIR environment variable
-export PLUGIN_DIR=~/.plugins
-
-# 2. Copy and edit configuration file
-cp opcua_config_example.toml $PLUGIN_DIR/my_opcua_config.toml
+# 1. Copy and edit the configuration file in the server's plugin directory (--plugin-dir)
+cp opcua_config_example.toml ~/.plugins/my_opcua_config.toml
 # Edit my_opcua_config.toml with your OPC UA server and node settings
 
-# 3. Create the trigger
+# 2. Create the trigger
 influxdb3 create trigger \
   --database mydb \
   --plugin-filename gh:influxdata/opcua/opcua.py \
@@ -664,12 +672,12 @@ Node read errors, type conversion failures, and quality filter rejections are lo
 
 ### opcua_exceptions Table
 
-| Field                | Type   | Description                                                              |
-|----------------------|--------|--------------------------------------------------------------------------|
-| `node_id` (tag)      | tag    | OPC UA node ID that failed                                               |
-| `field_name` (tag)   | tag    | Configured field name for this node                                      |
-| `error_type` (tag)   | tag    | Error type: `NodeReadError`, `TypeConversionError`, `QualityFilterError` |
-| `error_message`      | string | Detailed error message                                                   |
+| Field                | Type   | Description                                                                                   |
+|----------------------|--------|-----------------------------------------------------------------------------------------------|
+| `node_id` (tag)      | tag    | OPC UA node ID that failed                                                                    |
+| `field_name` (tag)   | tag    | Configured field name for this node                                                           |
+| `error_type` (tag)   | tag    | Error type: `NodeReadError`, `TypeConversionError`, `InvalidFieldError`, `QualityFilterError` |
+| `error_message`      | string | Detailed error message                                                                        |
 
 ### Checking for Errors
 
@@ -777,13 +785,12 @@ influxdb3 install package asyncua
 ```
 #### "Configuration file not found"
 
-- For relative paths, ensure `PLUGIN_DIR` environment variable is set
-- For absolute paths, verify the file exists at the specified location
+- For relative paths, verify the file exists in the server's plugin directory (`PLUGIN_DIR` if it's set in the server environment, otherwise the `--plugin-dir` directory)
+- For absolute paths, verify the file exists at the specified location on the server
 
 ```bash
-# For relative paths
-export PLUGIN_DIR=~/.plugins
-ls $PLUGIN_DIR/my_opcua_config.toml
+# For relative paths, check the plugin directory (here, --plugin-dir ~/.plugins)
+ls ~/.plugins/my_opcua_config.toml
 
 # Or use absolute path
 ls /etc/opcua/my_opcua_config.toml
